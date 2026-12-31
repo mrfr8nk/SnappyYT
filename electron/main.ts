@@ -1,9 +1,10 @@
 import { app, BrowserWindow, ipcMain, shell, dialog, protocol } from 'electron';
 import { autoUpdater } from 'electron-updater';
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, execFile, ChildProcess } from 'child_process';
 import { mkdirSync, readdirSync, statSync, readFileSync, writeFileSync, createReadStream } from 'fs';
 import { Readable } from 'stream';
 import path from 'path';
+import { initSafe, wipeTemp } from './safe';
 
 let win: BrowserWindow;
 let job: ChildProcess | null = null;
@@ -45,6 +46,7 @@ autoUpdater.on('update-downloaded', i => send('update', { text: `Version ${i.ver
 
 app.whenReady().then(() => {
   protocol.handle('media', serve);
+  initSafe(() => win, item, outDir);
   win = new BrowserWindow({
     width: 1180, height: 760, minWidth: 820, minHeight: 600, backgroundColor: '#050505',
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#050505', symbolColor: '#f2f0eb', height: 52 },
@@ -54,7 +56,7 @@ app.whenReady().then(() => {
   win.loadFile(path.join(__dirname, '../dist/index.html'));
   win.webContents.once('did-finish-load', () => { if (settings().autoUpdate) checkUpdate(); });
 });
-app.on('window-all-closed', () => { job?.kill(); app.quit(); });
+app.on('window-all-closed', () => { job?.kill(); wipeTemp(); app.quit(); });
 
 ipcMain.handle('search', async (_e, q: string) => {
   const res = await fetch('https://api.omegatech.app/api/Search/Ytmusic?action=search&filter=all&query=' + encodeURIComponent(q), { signal: AbortSignal.timeout(20000) });
@@ -66,12 +68,13 @@ ipcMain.handle('search', async (_e, q: string) => {
     .map(x => ({ id: x.videoId, title: x.title, by: x.artists?.map((a: any) => a.name).join(', ') || x.subtitle || '', thumb: x.thumbnail }));
 });
 
-ipcMain.handle('download', (_e, id: string, kind: string, quality: number) => {
+ipcMain.handle('download', (_e, id: string, kind: string, quality: string) => {
+  if (!['mp4', 'mkv', 'mp3', 'm4a', 'opus'].includes(kind) || !/^(\d{3,4}|0|128K|192K)$/.test(quality)) throw new Error('Unsupported format.');
   if (!/^[\w-]{11}$/.test(id)) throw new Error('That is not a valid YouTube video.');
   if (job) throw new Error('Wait for the current download to finish.');
-  const format = kind === 'mp3'
-    ? ['-x', '--audio-format', 'mp3', '--audio-quality', '0', '--embed-thumbnail', '--embed-metadata']
-    : ['-f', 'bv*+ba/b', '-S', `res:${Number(quality)},vcodec:h264,acodec:aac`, '--merge-output-format', 'mp4'];
+  const format = ['mp3', 'm4a', 'opus'].includes(kind)
+    ? ['-x', '--audio-format', kind, '--audio-quality', quality, '--embed-thumbnail', '--embed-metadata']
+    : ['-f', 'bv*+ba/b', '-S', `res:${Number(quality)},vcodec:h264,acodec:aac`, '--merge-output-format', kind];
   const args = [...format, '--no-playlist', '--newline', '--progress', '--windows-filenames', '--encoding', 'utf-8',
     '--progress-template', 'download:P|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '--ffmpeg-location', bin('ffmpeg.exe'), '--js-runtimes', `deno:${bin('deno.exe')}`,
@@ -91,6 +94,16 @@ ipcMain.handle('download', (_e, id: string, kind: string, quality: number) => {
     job.on('close', code => { job = null; code === 0 ? resolve() : reject(new Error(err || 'Download cancelled.')); });
   });
 });
+ipcMain.handle('qualities', (_e, id: string) => new Promise<number[]>((resolve, reject) => {
+  if (!/^[\w-]{11}$/.test(id)) return reject(new Error('That is not a valid YouTube video.'));
+  execFile(bin('yt-dlp.exe'), ['-J', '--no-playlist', '--encoding', 'utf-8', '--js-runtimes', `deno:${bin('deno.exe')}`, '--', `https://www.youtube.com/watch?v=${id}`],
+    { windowsHide: true, maxBuffer: 50 * 1024 * 1024, timeout: 45000 }, (err, out) => {
+      if (err) return reject(new Error('Could not read the qualities for this video.'));
+      const sizes: number[] = (JSON.parse(out).formats ?? []).filter((f: any) => f.vcodec !== 'none' && f.width && f.height && f.format_note !== 'storyboard' && f.ext !== 'mhtml')
+        .map((f: any) => Math.min(f.width, f.height));
+      resolve([...new Set(sizes)].filter(n => n >= 144).sort((a, b) => b - a));
+    });
+}));
 ipcMain.handle('cancel', () => { if (job?.pid) spawn('taskkill', ['/pid', String(job.pid), '/T', '/F'], { windowsHide: true }); });
 ipcMain.handle('folder', () => shell.openPath(outDir()));
 ipcMain.handle('library', () => readdirSync(outDir())
@@ -112,5 +125,6 @@ ipcMain.handle('settings', (_e, next?: { autoUpdate: boolean }) => {
   if (next) { writeFileSync(settingsFile(), JSON.stringify(next)); if (next.autoUpdate) checkUpdate(); }
   return { ...settings(), version: app.getVersion() };
 });
+ipcMain.handle('link', (_e, u: string) => ['https://mrfrankofc.com', 'https://t.me/mrfrankofc'].concat(u.startsWith('https://github.com/mrfr8nk/SnappyYT/') ? [u] : []).includes(u) && shell.openExternal(u));
 ipcMain.handle('check', checkUpdate);
 ipcMain.handle('install', () => autoUpdater.quitAndInstall());

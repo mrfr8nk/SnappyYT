@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, FormEvent } from 'react';
-import { Zap, Search, Download, Library, Play, Settings, FolderOpen, Trash2, X, Video, Music, RefreshCw, FilePlus, SkipBack, SkipForward, Rewind, FastForward, Repeat, PictureInPicture2 } from 'lucide-react';
+import { Zap, Search, Download, Library, Play, Settings, FolderOpen, Trash2, X, Video, Music, RefreshCw, FilePlus, House, Heart, SkipBack, SkipForward, Rewind, FastForward, Repeat, PictureInPicture2 } from 'lucide-react';
 
-type Hit = { id: string; title: string; by: string; thumb?: string };
+import Safe from './Safe';
+import About from './About';
+import Feed, { Card, Hit, remember } from './Feed';
 type File_ = { path: string; name: string; size: number; url: string };
 type Prog = { pct: number; speed: string; eta: string };
 declare global { interface Window { snappy: any } }
@@ -10,14 +12,16 @@ const linkId = (s: string) => s.match(/(?:youtu\.be\/|[?&]v=|shorts\/)([\w-]{11}
 const clean = (e: unknown) => String(e).replace(/^.*?Error: (.*Error: )?/, '');
 const mb = (n: number) => (n / 1048576).toFixed(1) + ' MB';
 const idx = (f: File_) => Number(f.url.split('/').pop());
-const TABS = [['Discover', Search], ['Downloads', Library], ['Player', Play], ['Settings', Settings]] as const;
+const TABS = [['Home', House], ['Downloads', Library], ['Player', Play], ['Settings', Settings], ['About', Heart]] as const;
 
 export default function App() {
-  const [tab, setTab] = useState('Discover');
+  const [tab, setTab] = useState('Home');
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<Hit[]>([]);
-  const [kind, setKind] = useState('mp4');
-  const [quality, setQuality] = useState(1080);
+  const [kind, setKind] = useState('');
+  const [heights, setHeights] = useState<number[] | null>(null);
+  const [pick, setPick] = useState<Hit>();
+  const [quality, setQuality] = useState('1080');
   const [job, setJob] = useState<Hit>();
   const [prog, setProg] = useState<Prog>({ pct: 0, speed: '', eta: '' });
   const [note, setNote] = useState('');
@@ -31,6 +35,13 @@ export default function App() {
   const video = useRef<HTMLVideoElement>(null);
   const now = list[at];
 
+  useEffect(() => {
+    let live = true;
+    setKind(''); setHeights(null);
+    if (pick) api.qualities(pick.id).then((h: number[]) => live && setHeights(h.length ? h : [1080, 720, 480, 360]))
+      .catch(() => live && setHeights([1080, 720, 480, 360]));
+    return () => { live = false; };
+  }, [pick]);
   const refresh = () => api.library().then(setLib);
   useEffect(() => {
     refresh(); api.settings().then(setCfg);
@@ -65,12 +76,13 @@ export default function App() {
     const text = q.trim(); if (!text) return;
     const id = linkId(text);
     if (id) return setHits([{ id, title: 'Video from your link', by: text, thumb: `https://i.ytimg.com/vi/${id}/hqdefault.jpg` }]);
+    remember(text, 1);
     setNote('Searching…');
     try { const r = await api.search(text); setHits(r); setNote(r.length ? '' : 'No results. Try other words.'); }
     catch (err) { setNote(clean(err)); }
   }
   async function download(h: Hit) {
-    setJob(h); setProg({ pct: 0, speed: 'Starting', eta: '' }); setNote('');
+    setPick(undefined); setJob(h); if (!h.title.startsWith('Video from')) remember(h.by.split(',')[0] || h.title, 3); setProg({ pct: 0, speed: 'Starting', eta: '' }); setNote('');
     try { await api.download(h.id, kind, quality); setNote(`Saved ${h.title}`); refresh(); }
     catch (err) { setNote(clean(err)); }
     setJob(undefined);
@@ -83,28 +95,20 @@ export default function App() {
       <nav>{TABS.map(([name, Icon]) => <button key={name} className={tab === name ? 'on' : ''} onClick={() => { setTab(name); if (name === 'Downloads') refresh(); }}><Icon size={16} />{name}</button>)}</nav>
     </header>
     <main>
-      {tab === 'Discover' && <>
-        <h1>Find it. Save it.<br />Play it.</h1>
+      <div hidden={tab !== 'Home'}>
         <form className="search" onSubmit={search}>
-          <Search size={20} /><input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Song, video or YouTube link" />
+          <Search size={20} /><input value={q} onChange={e => { setQ(e.target.value); if (!e.target.value) { setHits([]); } }} placeholder="Search or paste a YouTube link" />
           <button className="solid">Search</button>
         </form>
-        <div className="row">
-          <button className={kind === 'mp4' ? 'on' : ''} onClick={() => setKind('mp4')}><Video size={16} />Video</button>
-          <button className={kind === 'mp3' ? 'on' : ''} onClick={() => setKind('mp3')}><Music size={16} />Audio</button>
-          {kind === 'mp4' && <select value={quality} onChange={e => setQuality(+e.target.value)}>{[2160, 1440, 1080, 720, 480, 360].map(v => <option key={v} value={v}>{v}p</option>)}</select>}
-        </div>
-        <div className="grid">{hits.map(h => <article key={h.id}>
-          <img src={h.thumb} alt="" referrerPolicy="no-referrer" />
-          <b>{h.title}</b><small>{h.by}</small>
-          <button disabled={!!job} onClick={() => download(h)}><Download size={16} />Download</button>
-        </article>)}</div>
-      </>}
+        {hits.length > 0 && <><div className="row"><h2>Results</h2><button onClick={() => { setHits([]); setQ(''); }}><X size={16} />Back to Home</button></div>
+          <div className="grid">{hits.map(h => <Card key={h.id} h={h} onPick={setPick} />)}</div></>}
+        <div hidden={hits.length > 0}><h2 className="row">For you</h2><Feed onPick={setPick} /></div>
+      </div>
       {tab === 'Downloads' && <>
         <div className="row"><h2>Downloads</h2>
           <button onClick={() => api.folder()}><FolderOpen size={16} />Open folder</button>
           <button onClick={refresh}><RefreshCw size={16} />Refresh</button></div>
-        {!lib.length && <p>Nothing here yet. Download something from Discover.</p>}
+        {!lib.length && <p>Nothing here yet. Download something from Home.</p>}
         {lib.map((f, i) => <div className="item" key={f.path}>
           <button aria-label="Play" onClick={() => play(lib, i)}><Play size={16} /></button>
           <span>{f.name}</span><small>{mb(f.size)}</small>
@@ -126,6 +130,7 @@ export default function App() {
           <button disabled={!now} onClick={convert}>No sound or picture? Convert</button>
         </div>
       </div>
+      {tab === 'About' && <About version={cfg.version} />}
       {tab === 'Settings' && <>
         <h2>Settings</h2>
         <label className="item"><span>Update automatically when SnappyYT starts</span>
@@ -133,8 +138,25 @@ export default function App() {
         <div className="item"><span>Version {cfg.version}. {upd.text}</span>
           {upd.ready ? <button className="solid" onClick={() => api.install()}>Restart and update</button>
             : <button onClick={() => api.check()}><RefreshCw size={16} />Check for updates</button>}</div>
+        <div className="item"><span>Home suggestions use your searches and downloads</span>
+          <button onClick={() => { localStorage.removeItem('taste'); location.reload(); }}><Trash2 size={16} />Clear history</button></div>
+        <Safe play={play} onLock={() => { setList([]); setAt(0); setSrc(''); }} />
       </>}
     </main>
+    {pick && <div className="shade" onClick={() => setPick(undefined)}>
+      <div className="modal" role="dialog" aria-label="Download options" onClick={e => e.stopPropagation()}>
+        <b>{pick.title}</b>
+        <div className="row">
+          <button className={kind === 'mp3' ? 'on' : ''} onClick={() => { setKind('mp3'); setQuality('0'); }}><Music size={16} />Audio</button>
+          <button className={kind === 'mp4' ? 'on' : ''} onClick={() => { setKind('mp4'); setQuality(''); }}><Video size={16} />Video</button>
+        </div>
+        {kind === 'mp4' && !heights && <p>Checking available qualities…</p>}
+        {kind && <div className="row">{(kind === 'mp3' ? [['0', 'Best MP3'], ['192K', '192 kbps'], ['128K', '128 kbps']] : (heights ?? []).map(h => [String(h), h + 'p']))
+          .map(([v, l]) => <button key={v} className={quality === v ? 'on' : ''} onClick={() => setQuality(v)}>{l}</button>)}</div>}
+        <div className="row"><button onClick={() => setPick(undefined)}>Cancel</button>
+          <button className="solid" disabled={!!job || !kind || !quality} onClick={() => download(pick)}><Download size={16} />{job ? 'Another download is running' : 'Download'}</button></div>
+      </div>
+    </div>}
     {(job || note) && <footer>
       {job ? <>
         <div className="row"><span>{job.title}</span><b>{prog.pct.toFixed(1)}%</b><small>{prog.speed}{prog.eta && `, ${prog.eta} left`}</small>
