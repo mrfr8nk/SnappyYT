@@ -1,12 +1,12 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+const call = (c: string) => (...a: unknown[]) => ipcRenderer.invoke(c, ...a);
+const on = (c: string) => (cb: (v: unknown) => void) => {
+  const f = (_: unknown, v: unknown) => cb(v);
+  ipcRenderer.on(c, f);
+  return () => { ipcRenderer.removeListener(c, f); };
+};
 contextBridge.exposeInMainWorld('snappy', {
-  search: (q: string) => ipcRenderer.invoke('search', q),
-  download: (id: string, kind: string, quality: number) => ipcRenderer.invoke('download', id, kind, quality),
-  cancel: () => ipcRenderer.invoke('cancel'),
-  folder: () => ipcRenderer.invoke('folder'),
-  onProgress: (cb: (p: number) => void) => {
-    const f = (_: unknown, p: number) => cb(p);
-    ipcRenderer.on('progress', f);
-    return () => { ipcRenderer.removeListener('progress', f); };
-  }
+  ...Object.fromEntries(['search', 'download', 'cancel', 'folder', 'library', 'trash', 'open', 'convert', 'settings', 'check', 'install'].map(c => [c, call(c)])),
+  add: (f: File) => ipcRenderer.invoke('add', webUtils.getPathForFile(f)),
+  onProgress: on('progress'), onUpdate: on('update')
 });
